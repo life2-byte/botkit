@@ -1,4 +1,4 @@
-"""The bundled tools (17), grouped by PURPOSE. Turn them on with Agent(tools=...):
+"""The bundled tools (24), grouped by PURPOSE. Turn them on with Agent(tools=...):
 
     tools=True                          all of them
     tools=["inspect", "web"]            whole categories
@@ -6,26 +6,27 @@
     tools=["inspect", my_function]      mix with your own functions
 
     inspect    list_files read_file search_files tree file_info      look at what exists (read-only)
-    edit       write_file edit_file                                  create and change files
+               code_map outline read_symbol                          find your way in BIG code (read-only)
+    edit       write_file append_file edit_file replace_lines        create and change files, also long ones
     documents  create_docx create_xlsx create_pptx create_pdf       make office/PDF files   (pip install 'techtide-botkit[docs]')
     web        fetch_url web_search                                  read the internet
     compute    calculate current_time                                exact maths, the date and time
     run        run_command run_python                                run programs and tests  (only with Agent(shell=...))
 
-Older group names still work: files (inspect+edit), docs (documents), util (compute), shell (run).
+Older group names still work: files (file tools), code (navigation + replace_lines), docs (documents), util (compute), shell (run).
 """
 from __future__ import annotations
 
 from typing import Any
 
 from ..tool import Tool
-from . import docs, files, shell, util, web
+from . import code, docs, files, shell, util, web
 
-GROUPS = {"files": files.make, "docs": docs.make, "web": web.make, "shell": shell.make, "util": util.make}
+GROUPS = {"files": files.make, "code": code.make, "docs": docs.make, "web": web.make, "shell": shell.make, "util": util.make}
 
 CATEGORIES: dict[str, list[str]] = {
-    "inspect": ["list_files", "read_file", "search_files", "tree", "file_info"],
-    "edit": ["write_file", "edit_file"],
+    "inspect": ["list_files", "read_file", "search_files", "tree", "file_info", "code_map", "outline", "read_symbol"],
+    "edit": ["write_file", "append_file", "edit_file", "replace_lines"],
     "documents": ["create_docx", "create_xlsx", "create_pptx", "create_pdf"],
     "web": ["fetch_url", "web_search"],
     "compute": ["calculate", "current_time"],

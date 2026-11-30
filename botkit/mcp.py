@@ -223,26 +223,58 @@ class MCP:
     def _caller(self, tool_name: str) -> Any:
         return lambda **kwargs: self.call(tool_name, kwargs)
 
-    def call(self, tool_name: str, arguments: dict) -> str:
+    def call_content(self, tool_name: str, arguments: dict | None = None) -> dict:
+        """Call a tool and keep everything it returned: {"text": str, "images": [{"mime", "data"(base64)}], "is_error": bool}.
+
+        Use it to SHOW a result (for example the screenshot of a 3D viewport) instead of feeding it to the model."""
         if self._session is None:  # server died or never started: try once to (re)connect
             self.start()
-        future = asyncio.run_coroutine_threadsafe(self._session.call_tool(tool_name, arguments), _get_loop())
+        future = asyncio.run_coroutine_threadsafe(self._session.call_tool(tool_name, arguments or {}), _get_loop())
         try:
             res = future.result(timeout=self.call_timeout)
         except concurrent.futures.TimeoutError:
             future.cancel()
             raise TimeoutError(f"MCP tool '{tool_name}' timed out after {self.call_timeout:g}s") from None
-        parts = []
+        texts: list[str] = []
+        images: list[dict] = []
         for block in getattr(res, "content", None) or []:
             text = getattr(block, "text", None)
-            parts.append(text if text is not None else f"[{getattr(block, 'type', 'content')}]")
-        text = "\n".join(parts)
-        if not text:
+            data = getattr(block, "data", None)
+            if text is not None:
+                texts.append(text)
+            elif data and getattr(block, "type", "") == "image":
+                images.append({"mime": getattr(block, "mimeType", None) or getattr(block, "mime_type", None) or "image/png", "data": data})
+            else:
+                texts.append(f"[{getattr(block, 'type', 'content')}]")
+        text = "\n".join(texts)
+        if not text and not images:
             structured = getattr(res, "structuredContent", None) or getattr(res, "structured_content", None)
             text = json.dumps(structured, default=str) if structured else "OK"
-        if getattr(res, "isError", False) or getattr(res, "is_error", False):
+        return {"text": text, "images": images, "is_error": bool(getattr(res, "isError", False) or getattr(res, "is_error", False))}
+
+    def call(self, tool_name: str, arguments: dict) -> str:
+        res = self.call_content(tool_name, arguments)
+        text = res["text"] or ("[image]" * len(res["images"]))
+        if res["images"] and res["text"]:
+            text += "\n" + "[image]" * len(res["images"])
+        if res["is_error"]:
             raise RuntimeError(text)
         return text
+
+    def tool_specs(self) -> list[dict]:
+        """[{"name", "description", "required": [argument names]}] for every tool of this server (starts it if needed)."""
+        self.start()
+        out = []
+        for raw in self._raw_tools:
+            schema = getattr(raw, "inputSchema", None) or getattr(raw, "input_schema", None) or {}
+            out.append({"name": raw.name, "description": (getattr(raw, "description", None) or "")[:200],
+                        "required": list(dict(schema).get("required", []))})
+        return out
+
+    def tool_names(self) -> list[str]:
+        """Names of the tools this server offers (starts it if needed)."""
+        self.start()
+        return [raw.name for raw in self._raw_tools]
 
 
 def normalize(spec: Any) -> list[MCP]:

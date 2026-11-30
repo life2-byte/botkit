@@ -1,4 +1,4 @@
-"""File tools (7): list_files, read_file, write_file, edit_file, search_files, tree, file_info. Confined to the workspace."""
+"""File tools (8): list_files, read_file, write_file, append_file, edit_file, search_files, tree, file_info. Confined to the workspace."""
 from __future__ import annotations
 
 import fnmatch
@@ -55,16 +55,16 @@ def make(policy: Policy, sandbox=None) -> list[Tool]:
             body = "\n".join(f"{i}: {line}" for i, line in enumerate(all_lines[first - 1 : last], first))
             return clip(f"[lines {first}-{last} of {total}]\n{body}", max_chars)
         if len(text) > max_chars:
-            text = text[:max_chars] + f"\n...[truncated {len(text) - max_chars} characters; use start/lines to read the rest]"
+            text = text[:max_chars] + f"\n...[truncated {len(text) - max_chars} characters of {len(text)}; read the rest with start/lines, or call outline / read_symbol for code]"
         return text
 
     @tool
     def write_file(path: str, content: str) -> str:
-        """Create or overwrite a text file in the workspace.
+        """Create or overwrite a text file in the workspace. A long file does not fit in one call: write the first part (about 150 lines) here, then add the rest with append_file, one part per call.
 
         Args:
             path: File path relative to the workspace.
-            content: The full file content.
+            content: The file content (the first part, for a long file).
         """
         data = content.encode("utf-8")
         if len(data) > policy.max_file_bytes:
@@ -73,6 +73,24 @@ def make(policy: Policy, sandbox=None) -> list[Tool]:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
         return f"Wrote {len(data)} bytes to {path}"
+
+    @tool
+    def append_file(path: str, content: str) -> str:
+        """Add text to the END of a workspace file (created if missing). Use it to build a long file part by part after write_file.
+
+        Args:
+            path: File path relative to the workspace.
+            content: The text to add. It is added right after the last character, so start with a newline if the file does not end with one.
+        """
+        data = content.encode("utf-8")
+        p = policy.resolve(path)
+        old = p.stat().st_size if p.is_file() else 0
+        if old + len(data) > policy.max_file_bytes:
+            raise ValueError("the file would become too large")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("ab") as f:
+            f.write(data)
+        return f"Appended {len(data)} bytes to {path} (now {old + len(data)} bytes)"
 
     @tool
     def edit_file(path: str, old: str, new: str) -> str:
@@ -92,7 +110,7 @@ def make(policy: Policy, sandbox=None) -> list[Tool]:
         return f"Edited {path}"
 
     @tool
-    def search_files(pattern: str, path: str = ".", glob: str = "*", max_results: int = 50) -> str:
+    def search_files(pattern: str, path: str = ".", glob: str = "*", max_results: int = 50, context: int = 0) -> str:
         """Search text files in the workspace for a regular expression (like grep). Returns file:line: text.
 
         Args:
@@ -100,7 +118,9 @@ def make(policy: Policy, sandbox=None) -> list[Tool]:
             path: Folder or file to search, relative to the workspace.
             glob: Only search files whose name matches this pattern, e.g. "*.py".
             max_results: Maximum number of matching lines to return.
+            context: Lines of surrounding code to show before and after each match (0-5).
         """
+        context = min(max(int(context), 0), 5)
         try:
             rx = re.compile(pattern, re.I)
         except re.error as e:
@@ -127,9 +147,16 @@ def make(policy: Policy, sandbox=None) -> list[Tool]:
                 continue
             if b"\0" in raw[:2048]:
                 continue
-            for lineno, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
+            all_lines = raw.decode("utf-8", errors="replace").splitlines()
+            for lineno, line in enumerate(all_lines, 1):
                 if rx.search(line):
-                    hits.append(f"{file.relative_to(base)}:{lineno}: {line.strip()[:200]}")
+                    rel = file.relative_to(base)
+                    if context:
+                        for k in range(max(1, lineno - context), min(len(all_lines), lineno + context) + 1):
+                            hits.append(f"{rel}{':' if k == lineno else '-'}{k}{':' if k == lineno else '-'} {all_lines[k - 1].rstrip()[:200]}")
+                        hits.append("--")
+                    else:
+                        hits.append(f"{rel}:{lineno}: {line.strip()[:200]}")
                     if len(hits) >= max_results:
                         return "\n".join(hits) + f"\n[stopped after {max_results} matches]"
         return "\n".join(hits) or "No matches."
@@ -196,4 +223,4 @@ def make(policy: Policy, sandbox=None) -> list[Tool]:
                 info += f", {n_lines} lines"
         return info
 
-    return [list_files, read_file, write_file, edit_file, search_files, tree, file_info]
+    return [list_files, read_file, write_file, append_file, edit_file, search_files, tree, file_info]
