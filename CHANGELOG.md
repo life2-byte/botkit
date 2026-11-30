@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.8
+
+Working with BIG files and codebases (models with a small context window cannot read everything):
+- `code_map(path)`: one line per code file with its main functions/classes. Learn where things are without reading files.
+- `outline(path)`: every function/class/heading of one file with line numbers (Python is exact; JS/TS/Go/Rust/Java/C#/PHP/Markdown/... best effort).
+- `read_symbol(path, name)`: read only one function or class (`Class.method` works).
+- `replace_lines(path, start, end, content)`: edit a line range of a long file; warns if a Python file stops parsing.
+- `append_file(path, content)`: build a long file part by part (one tool call cannot carry a very long file).
+- `search_files(..., context=N)`: show N lines around each match.
+- Categories: `inspect` now includes code_map/outline/read_symbol, `edit` includes append_file/replace_lines. Bundled `coding` skill explains the workflow. 24 bundled tools.
+
 ## 0.4.7
 
 - `llm_options={"conversation_header": "X-Conversation-Id"}` (or `"conversation_field": "conversation_id"`) on Agent / BotKit: every model request carries the id of its conversation (the agent's `session` for `chat()`/`resume()`, a fresh id per `ask()` so graph nodes never share a chat). For gateways in front of a chat website that keep one website chat per conversation. Normal APIs are unaffected: nothing is sent unless you ask.
