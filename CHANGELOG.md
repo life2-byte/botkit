@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- Fix: `conversation_header` / `conversation_field` (llm_options) are now also sent when `api_format` is a dict. Before, only the OpenAI path sent them, so a server keeping one chat per conversation got no id and opened a new chat for every message.
+
 ## 0.5.0
 
 Servers that are not OpenAI chat-completions, and clearer errors:

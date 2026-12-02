@@ -146,3 +146,36 @@ def test_bad_api_format_value():
 def test_default_is_unchanged():
     llm = LLM("openai:gpt-4o", api_key="k")
     assert llm._adapter is None and llm._client is not None and llm.tool_mode == "native"
+
+
+def test_conversation_header_option_reaches_dict_format(server):
+    """LLM_OPTIONS conversation_header must work together with api_format (it used to be sent only on the OpenAI path)."""
+    from botkit.llm import CONVERSATION
+
+    llm = LLM("x", base_url=server, api_key="local", conversation_header="X-Conversation-Id",
+              api_format={"url": "/chat/simple", "body": {"prompt": "{prompt}"}, "reply": "reply"})
+    tok = CONVERSATION.set("24")
+    try:
+        llm.chat([{"role": "user", "content": "hi"}])
+        llm.chat([{"role": "user", "content": "again"}])
+    finally:
+        CONVERSATION.reset(tok)
+    assert [x[2] for x in SEEN[-2:]] == ["24", "24"]
+
+
+def test_conversation_field_option_goes_into_body(server):
+    from botkit.llm import CONVERSATION
+
+    llm = LLM("x", base_url=server, api_key="local", conversation_field="conversation_id",
+              api_format={"url": "/chat/simple", "body": {"prompt": "{prompt}"}})
+    tok = CONVERSATION.set("9")
+    try:
+        llm.chat([{"role": "user", "content": "hi"}])
+    finally:
+        CONVERSATION.reset(tok)
+    assert SEEN[-1][1] == {"prompt": "hi", "conversation_id": "9"}
+
+
+def test_function_format_ignores_header_options():
+    llm = LLM("x", conversation_header="X-C", api_format=lambda m: "ok")
+    assert llm.chat([{"role": "user", "content": "hi"}])["content"] == "ok"

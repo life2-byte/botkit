@@ -106,7 +106,9 @@ class LLM:
         if base and base.rstrip("/").endswith("/chat/completions"):
             base = base.rstrip("/")[: -len("/chat/completions")]  # botkit adds /chat/completions itself
         # api_format: None/"openai" = OpenAI chat-completions; a function or a dict = another kind of server (see formats.py)
-        self._adapter = make_adapter(api_format, base_url=base, api_key=api_key, model=self.model, timeout=timeout, max_retries=max_retries)
+        self._adapter = make_adapter(api_format, base_url=base, api_key=api_key, model=self.model, timeout=timeout,
+                                     max_retries=max_retries, conversation_header=conversation_header,
+                                     conversation_field=conversation_field)
         if self._adapter is None and not api_key:
             raise LLMError(f"No API key for '{provider}'. Set the {key_env} environment variable or pass api_key=.")
         if self._adapter is not None and tool_mode == "native":

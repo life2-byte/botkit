@@ -68,7 +68,8 @@ class HttpFormat:
     """Calls a JSON-in / JSON-out server described by a spec dict (see the module doc)."""
 
     def __init__(self, spec: dict, *, base_url: str | None, api_key: str | None, model: str,
-                 timeout: float = 60.0, max_retries: int = 4) -> None:
+                 timeout: float = 60.0, max_retries: int = 4,
+                 conversation_header: str | None = None, conversation_field: str | None = None) -> None:
         unknown = set(spec) - {"url", "method", "body", "headers", "reply", "error", "auth"}
         if unknown:
             raise LLMError(f"api_format: unknown key(s) {sorted(unknown)}. Allowed: url, method, body, headers, reply, error, auth.",
@@ -88,6 +89,8 @@ class HttpFormat:
         self.api_key = api_key
         self.auth = spec.get("auth", "bearer" if (api_key or "").strip().lower() not in DUMMY_KEYS else None)
         self.model = model
+        self.conversation_header = conversation_header  # same options as the OpenAI path: header / body field with the chat id
+        self.conversation_field = conversation_field
         self.timeout = timeout
         self.max_retries = max_retries
         self._sleep = time.sleep
@@ -102,7 +105,12 @@ class HttpFormat:
         headers = {"Content-Type": "application/json", **_fill(self.headers, v)}
         if self.auth == "bearer" and self.api_key:
             headers.setdefault("Authorization", f"Bearer {self.api_key}")
-        data = json.dumps(_fill(self.body, v), ensure_ascii=False).encode("utf-8") if self.method != "GET" else None
+        if conversation_id and self.conversation_header:
+            headers.setdefault(self.conversation_header, str(conversation_id))
+        body = _fill(self.body, v)
+        if conversation_id and self.conversation_field and isinstance(body, dict):
+            body.setdefault(self.conversation_field, str(conversation_id))
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8") if self.method != "GET" else None
         failure: LLMError | None = None
         for attempt in range(self.max_retries + 1):
             req = urllib.request.Request(self.url, data=data, headers=headers, method=self.method)
@@ -176,6 +184,8 @@ def make_adapter(api_format: Any, **kw: Any) -> Callable[[list[dict], str | None
     """None/"openai" -> None (normal path); a function -> wrapped; a dict -> HttpFormat(...).call."""
     if api_format is None or (isinstance(api_format, str) and api_format.lower() == "openai"):
         return None
+    if not isinstance(api_format, dict):
+        kw = {}  # a function gets only the messages; the header/field options belong to the dict format
     if isinstance(api_format, dict):
         return HttpFormat(api_format, **kw).call
     if callable(api_format):
