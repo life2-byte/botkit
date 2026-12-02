@@ -19,6 +19,7 @@ from typing import Any, Callable
 
 from .prompttools import RETRY_NOTE, TOOL_MODES, TOOL_PROMPTS, looks_like_call, parse_reply, to_plain
 from .errors import LLMError
+from .formats import make_adapter
 
 # provider -> (base_url, env var holding the API key)
 PROVIDERS: dict[str, tuple[str | None, str | None]] = {
@@ -95,16 +96,21 @@ class LLM:
         tool_prompt_text: str | None = None,
         conversation_header: str | None = None,
         conversation_field: str | None = None,
+        api_format: Any = None,
     ) -> None:
-        import openai  # lazy: only needed when a real client is built
-
-        self._openai = openai
         provider, self.model = parse_model(model)
         self.provider = provider
         default_url, key_env = PROVIDERS[provider]
         api_key = api_key or (os.environ.get(key_env) if key_env else "none")
-        if not api_key:
+        base = base_url or default_url
+        if base and base.rstrip("/").endswith("/chat/completions"):
+            base = base.rstrip("/")[: -len("/chat/completions")]  # botkit adds /chat/completions itself
+        # api_format: None/"openai" = OpenAI chat-completions; a function or a dict = another kind of server (see formats.py)
+        self._adapter = make_adapter(api_format, base_url=base, api_key=api_key, model=self.model, timeout=timeout, max_retries=max_retries)
+        if self._adapter is None and not api_key:
             raise LLMError(f"No API key for '{provider}'. Set the {key_env} environment variable or pass api_key=.")
+        if self._adapter is not None and tool_mode == "native":
+            tool_mode = "prompt"  # a custom format has no `tools` field: describe the tools in the prompt
         if tool_mode not in TOOL_MODES:
             raise LLMError(f"tool_mode must be one of {TOOL_MODES}, got {tool_mode!r}", kind="bad_request")
         if tool_prompt not in TOOL_PROMPTS:
@@ -119,7 +125,13 @@ class LLM:
         self._sleep = time.sleep
         self._no_stream = False  # set when the server turns out not to support streaming
         self.usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
-        self._client = openai.OpenAI(api_key=api_key, base_url=base_url or default_url, timeout=timeout, max_retries=0)
+        self._openai = None
+        self._client = None
+        if self._adapter is None:
+            import openai  # lazy: only needed when a real OpenAI-style client is built
+
+            self._openai = openai
+            self._client = openai.OpenAI(api_key=api_key, base_url=base, timeout=timeout, max_retries=0)
 
     # ---- helpers --------------------------------------------------------------
     @staticmethod
@@ -185,8 +197,16 @@ class LLM:
             except openai.AuthenticationError as e:
                 raise LLMError("Authentication failed - check your API key.", kind="auth") from e
             except openai.NotFoundError as e:
+                url = getattr(getattr(e, "request", None), "url", None) or f"{self._client.base_url}chat/completions"
+                if "model" in str(e).lower():
+                    raise LLMError(
+                        f"Model '{self.model}' was not found on '{self.provider}' (it may have been renamed or retired): {e}",
+                        kind="not_found",
+                    ) from e
                 raise LLMError(
-                    f"Model '{self.model}' was not found on '{self.provider}' (it may have been renamed or retired): {e}",
+                    f"The server answered 404 for {url} - that address does not exist there. Check BASE_URL: botkit adds "
+                    f"/chat/completions itself, so BASE_URL must not end with it. If the server does not speak the OpenAI "
+                    f"format at all, use api_format=. ({e})",
                     kind="not_found",
                 ) from e
             except openai.BadRequestError as e:
@@ -217,11 +237,40 @@ class LLM:
             return self._prompt_chat(messages, tools)
         return self._native_chat(messages, tools)
 
+    @staticmethod
+    def _describe(resp: Any) -> str:
+        """A short description of an answer that is not in OpenAI format, for the error message."""
+        if isinstance(resp, str):
+            return f"it answered with text: {resp[:150]!r}"
+        data = None
+        for attr in ("model_dump", "dict"):
+            if hasattr(resp, attr):
+                try:
+                    data = getattr(resp, attr)()
+                    break
+                except Exception:  # noqa: BLE001
+                    pass
+        if isinstance(data, dict):
+            keys = [k for k, v in data.items() if v is not None]
+            return f"its JSON has these keys: {keys}"
+        return f"it answered with a {type(resp).__name__}"
+
+    def _adapter_chat(self, messages: list[dict]) -> dict:
+        self._count(None)
+        return {"role": "assistant", "content": self._adapter(messages, CONVERSATION.get())}
+
     def _native_chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
+        if self._adapter is not None:
+            return self._adapter_chat(messages)
         kwargs = self._kwargs(messages, tools)
         resp = self._request(lambda: self._client.chat.completions.create(**kwargs))
-        if not resp.choices:
-            raise LLMError("The model returned no choices.", kind="server")
+        if isinstance(resp, str) or not getattr(resp, "choices", None):
+            raise LLMError(
+                f"The server's answer is not in OpenAI chat-completions format ({self._describe(resp)}). "
+                "If this server uses another format, set api_format= (a function or a description of its JSON). "
+                f"Address used: {self._client.base_url}chat/completions",
+                kind="bad_format",
+            )
         self._count(getattr(resp, "usage", None))
         msg = resp.choices[0].message
         out: dict[str, Any] = {"role": "assistant", "content": msg.content or ""}

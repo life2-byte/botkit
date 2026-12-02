@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0
+
+Servers that are not OpenAI chat-completions, and clearer errors:
+- `api_format=` (also `llm_options={"api_format": ...}`): a **function** `f(messages) -> text`, or a **dict** describing a simple JSON-in/JSON-out server, e.g. `{"url": "/chat/simple", "body": {"prompt": "{prompt}"}, "reply": "reply"}`. Placeholders `{prompt}` `{text}` `{messages}` `{model}` `{conversation_id}`; `reply` is a dotted path (`choices[0].message.content`). Default (`None`/`"openai"`) is unchanged. With a custom format, tools go into the prompt (`tool_mode="prompt"`).
+- A 404 now names the address that was called and says that `BASE_URL` must not end with `/chat/completions` (the "model not found" message is kept only when the server really talks about the model).
+- An answer that is not OpenAI format raises `LLMError(kind="bad_format")` and shows which keys it has and how to fix it.
+- `BASE_URL` ending in `/chat/completions` is corrected automatically.
+
 ## 0.4.8
 
 Working with BIG files and codebases (models with a small context window cannot read everything):
