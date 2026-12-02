@@ -9,6 +9,8 @@ The `openai` package is imported only when a client is actually created (custom 
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import random
 import re
@@ -17,7 +19,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from .prompttools import RETRY_NOTE, TOOL_MODES, TOOL_PROMPTS, looks_like_call, parse_reply, to_plain
+from .prompttools import RETRY_NOTE, TOOL_MODES, TOOL_PROMPTS, looks_like_call, parse_reply, reminder, to_plain
 from .errors import LLMError
 from .formats import make_adapter
 
@@ -97,6 +99,7 @@ class LLM:
         conversation_header: str | None = None,
         conversation_field: str | None = None,
         api_format: Any = None,
+        stateful: bool | int = False,
     ) -> None:
         provider, self.model = parse_model(model)
         self.provider = provider
@@ -122,6 +125,11 @@ class LLM:
         self.tool_mode = tool_mode
         self.tool_prompt = tool_prompt
         self.tool_prompt_text = tool_prompt_text
+        # stateful: the server keeps the chat for each conversation id (a chat website behind a gateway). The long part
+        # (system prompt, tool list) is then sent once; later calls send only what is new. An int N = send everything
+        # again every N calls (the model may forget long instructions).
+        self.stateful = stateful
+        self._state: dict[str, dict] = {}
         self.temperature = temperature
         self.max_retries = max_retries
         self._sleep = time.sleep
@@ -293,18 +301,73 @@ class LLM:
             on_token(reply["content"])
         return reply
 
+    @staticmethod
+    def _digest(messages: list[dict]) -> str:
+        return hashlib.sha1(json.dumps(messages, sort_keys=True, default=str).encode()).hexdigest()
+
+    @staticmethod
+    def _as_text(plain: list[dict], labels: bool) -> str:
+        parts = []
+        for m in plain:
+            c = m.get("content") if isinstance(m.get("content"), str) else json.dumps(m.get("content"), default=str)
+            role = m.get("role")
+            parts.append(c if (role == "system" or not labels or role == "user") else f"[earlier reply]\n{c}")
+        return "\n\n".join(p for p in parts if p)
+
+    def _resume_point(self, messages: list[dict], st: dict) -> int | None:
+        """How many of `messages` the server has already seen, or None if unsure (then everything is sent again).
+        Works even when the agent has cut old messages from the front to save context."""
+        if len(messages) > st["n"] and st["h"] == self._digest(messages[: st["n"]]):
+            return st["n"]
+        hits = [i for i in range(len(messages) - 1) if self._digest(messages[i]) == st["last"]]
+        if len(hits) > 1:  # the same text twice (for example two "OK" tool results): use the one whose neighbour matches too
+            hits = [i for i in hits if i and self._digest(messages[i - 1]) == st["prev"]]
+        if len(hits) == 1:
+            return hits[0] + 1
+        return None
+
+    def _stateful_plan(self, messages: list[dict], tools: list[dict] | None) -> tuple[list[dict], str]:
+        """(the one message to send, "full" | "delta"). The server already has everything the previous call sent."""
+        cid = CONVERSATION.get()
+        st = self._state.get(str(cid)) if cid else None
+        again = isinstance(self.stateful, int) and not isinstance(self.stateful, bool) and self.stateful > 0
+        n = self._resume_point(messages, st) if st and not (again and st["calls"] >= self.stateful) else None
+        if n is not None:
+            new = to_plain(messages[n:], None)  # (keeps the tool names, which the assistant message carries)
+            if new and new[0].get("role") == "assistant":  # our own previous reply: the server has it
+                new = new[1:]
+            text = self._as_text(new, labels=True)
+            if tools:
+                text = f"{text}\n\n{reminder(tools)}".strip()
+            return [{"role": "user", "content": text}], "delta"
+        plain = to_plain(messages, tools, self.tool_prompt, self.tool_prompt_text)
+        return [{"role": "user", "content": self._as_text(plain, labels=len(plain) > 2)}], "full"
+
     def _prompt_chat(self, messages: list[dict], tools: list[dict] | None) -> dict:
         """tool_mode="prompt": tools described in the prompt, tool calls read from the model's text."""
-        plain = to_plain(messages, tools, self.tool_prompt, self.tool_prompt_text)
+        mode = "full"
+        if self.stateful and CONVERSATION.get():
+            plain, mode = self._stateful_plan(messages, tools)
+        else:
+            plain = to_plain(messages, tools, self.tool_prompt, self.tool_prompt_text)
         reply = self._native_chat(plain, None)
         text = reply.get("content") or ""
         content, calls, problems = parse_reply(text, tools)
         if tools and looks_like_call(text) and (problems or not calls):  # one correction round, then give up quietly
             why = "; ".join(problems) or "no usable call"
-            again = self._native_chat([*plain, {"role": "assistant", "content": text},
-                                       {"role": "user", "content": RETRY_NOTE.format(why=why)}], None)
+            note = {"role": "user", "content": RETRY_NOTE.format(why=why)}
+            kept = bool(self.stateful and CONVERSATION.get())  # the server remembers its own bad reply: send the note only
+            again = self._native_chat([note] if kept else [*plain, {"role": "assistant", "content": text}, note], None)
             text = again.get("content") or ""
             content, calls, problems = parse_reply(text, tools)
+        if self.stateful and CONVERSATION.get():
+            prev = self._state.get(str(CONVERSATION.get()))
+            self._state[str(CONVERSATION.get())] = {
+                "n": len(messages), "h": self._digest(messages),
+                "last": self._digest(messages[-1]) if messages else "",
+                "prev": self._digest(messages[-2]) if len(messages) > 1 else "",
+                "calls": 1 if mode == "full" or not prev else prev["calls"] + 1,
+            }
         out: dict[str, Any] = {"role": "assistant", "content": content}
         if calls:
             out["tool_calls"] = calls

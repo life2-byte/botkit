@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.2
+
+- `stateful` option (`llm_options={"stateful": True}`, or an int N to resend everything every N calls) for gateways that keep one chat per conversation id: the system prompt and the tool list are sent **once**; later calls send only the new messages (user text / tool results) plus a one-line reminder of the tool format. Saves most of the tokens of a long prompt (for example many Blender MCP tools). Falls back to sending everything when it cannot be sure what the server already has (new conversation, history changed, restart).
+
 ## 0.5.1
 
 - Fix: `conversation_header` / `conversation_field` (llm_options) are now also sent when `api_format` is a dict. Before, only the OpenAI path sent them, so a server keeping one chat per conversation got no id and opened a new chat for every message.

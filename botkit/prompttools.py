@@ -198,6 +198,16 @@ def parse_reply(text: str, tools: list[dict] | None) -> tuple[str, list[dict], l
     return clean, calls, problems
 
 
+REMINDER = ("[reminder] Same rules as before. To call a tool, your whole reply is a ```tool block with JSON "
+            "{{\"name\": \"...\", \"arguments\": {{...}}}}; otherwise answer in plain text. Tools: {names}.")
+
+
+def reminder(tools: list[dict]) -> str:
+    """A short note for later messages of a stateful chat (the full tool instructions were sent once, at the start)."""
+    names = ", ".join(str(t.get("function", t).get("name")) for t in tools)
+    return REMINDER.format(names=names)
+
+
 RETRY_NOTE = ("[system] Your last reply contained a tool block that could not be used ({why}). Reply again with a "
               "correct block: ```tool\\n{{\"name\": \"...\", \"arguments\": {{...}}}}\\n``` using only the listed tools, "
               "or answer in plain text.")
